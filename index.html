@@ -1061,16 +1061,20 @@ $("ativar-alertas").addEventListener("click", async () => {
       alertaMsg(() => L("As notificações estão bloqueadas. Libere nas configurações do aparelho para este app e tente de novo.", "Notifications are blocked. Allow them for this app in your device settings and try again."));
       return;
     }
+    navigator.serviceWorker.register("sw.js").catch(() => {}); // caso o registro da abertura tenha falhado
     const reg = await Promise.race([navigator.serviceWorker.ready,
       new Promise((_, falha) => setTimeout(() => falha(new Error("sem service worker")), 10000))]);
     const chave = Uint8Array.from(atob(VAPID_PUBLICA.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-    const inscricao = await reg.pushManager.getSubscription()
-      || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chave });
+    // O cadastro guardado pode ter expirado no serviço de notificações: troca sempre por um novo
+    const antiga = await reg.pushManager.getSubscription();
+    if (antiga) await antiga.unsubscribe().catch(() => {});
+    const inscricao = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chave });
     $("alertas-texto").value = JSON.stringify(inscricao);
     $("alertas-codigo").hidden = false;
     alertaMsg();
   } catch (e) {
-    alertaMsg(() => L("Não consegui ativar os alertas neste aparelho. Verifique a conexão e tente de novo.", "Could not turn on alerts on this device. Check your connection and try again."));
+    const motivo = [e.name !== "Error" && e.name, e.message].filter(Boolean).join(": ").slice(0, 160) || "?";
+    alertaMsg(() => L(`Não consegui ativar os alertas neste aparelho. Verifique a conexão e tente de novo. Motivo: ${motivo}`, `Could not turn on alerts on this device. Check your connection and try again. Reason: ${motivo}`));
   }
 });
 $("alertas-copiar").addEventListener("click", async () => {
