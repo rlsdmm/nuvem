@@ -1,4 +1,7 @@
 {
  "enviados": [],
- "pulso": "2026-11-06"
+ "pulso": "2026-11-06",
+ "descadastrados": [
+  "566766ad7857aa3d"
+ ]
 }
