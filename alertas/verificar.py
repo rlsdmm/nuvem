@@ -6,7 +6,7 @@ Roda duas vezes por hora no GitHub Actions; o estado evita repetir um alerta já
 Se a previsão não responder, só falha (e gera e-mail) depois de TOLERANCIA_MIN minutos seguidos sem ela.
 Uso: verificar.py <arquivo de estado>; com TESTE=true só manda uma notificação de teste.
 """
-import json, os, sys, time, urllib.parse, urllib.request
+import hashlib, json, os, sys, time, urllib.parse, urllib.request
 from datetime import date, datetime, timedelta, timezone
 
 LUGAR = {"nome": "Miguelópolis", "lat": -20.17944, "lon": -48.03194}
@@ -86,20 +86,33 @@ def mensagem(dia, horas, agora, etapa):
     return {"titulo": titulo, "corpo": f"{horario}: {' e '.join(partes)}. Evite ficar na água.", "url": APP}
 
 
-def enviar(alerta):
-    """Manda para todos os celulares; devolve quantos receberam e quantos falharam."""
+def marca(inscricao):
+    """Identifica um celular sem expor o endereço de envio, que é segredo (o estado fica num ramo público)."""
+    return hashlib.sha256(inscricao.get("endpoint", "").encode()).hexdigest()[:16]
+
+
+def enviar(alerta, descadastrados=None):
+    """Manda para todos os celulares; devolve quantos receberam e quantos falharam.
+    Um celular que o serviço de notificações descartou (HTTP 404 ou 410) entra em `descadastrados`:
+    a falha conta só nessa primeira vez (um e-mail) e depois ele é pulado até ser cadastrado de novo."""
     from pywebpush import WebPushException, webpush
     inscricoes = json.loads(os.environ["PUSH_SUBSCRIPTIONS"])
     corpo = json.dumps({k: alerta[k] for k in ("titulo", "corpo", "url")} | {"tag": alerta["chave"]}, ensure_ascii=False)
     certos = falhas = 0
     for k, inscricao in enumerate(inscricoes):
+        if descadastrados is not None and marca(inscricao) in descadastrados:
+            print(f"Celular {k + 1}: descadastrado, pulado. Ative os alertas no aparelho e atualize o cadastro.")
+            continue
         try:
             webpush(inscricao, corpo, vapid_private_key=os.environ["VAPID_PRIVATE_KEY"], vapid_claims={"sub": "https://rlsdmm.github.io"}, ttl=6 * 3600,
                     headers={"Urgency": "high"}, timeout=30)
             certos += 1
         except WebPushException as e:  # o endereço de envio é segredo: não vai para o registro
             falhas += 1
-            print(f"Celular {k + 1}: falhou com HTTP {getattr(e.response, 'status_code', '?')}. Se for 404 ou 410, cadastre o aparelho de novo.")
+            status = getattr(e.response, "status_code", None)
+            print(f"Celular {k + 1}: falhou com HTTP {status or '?'}. Se for 404 ou 410, cadastre o aparelho de novo.")
+            if status in (404, 410) and descadastrados is not None:
+                descadastrados.append(marca(inscricao))
     return certos, falhas
 
 
@@ -137,7 +150,10 @@ def main():
     alerta = decidir(d, estado)
     if alerta:
         print("Alerta:", alerta["titulo"], "|", alerta["corpo"])
-        certos, falhas = enviar(alerta)
+        descadastrados = list(estado.get("descadastrados", []))
+        certos, falhas = enviar(alerta, descadastrados)
+        if descadastrados:
+            estado["descadastrados"] = descadastrados[-20:]
         print(f"{certos} enviados, {falhas} falhas")
         if certos:
             estado.setdefault("enviados", []).append(alerta["chave"])
